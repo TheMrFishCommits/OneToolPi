@@ -168,6 +168,7 @@ Things to know:
 - It makes real model calls. One run of this task is in the tens of thousands of tokens.
 - `--model` can be repeated, `--lanes` selects lanes, and `--self-test` checks every fixture and verifier without calling a model.
 - A run the provider refuses (a rate or usage limit, for example) is recorded as not run and left out of the table, and the batch stops after two refusals in a row.
+- A run that ends on a failed model call (the provider reports the model is unavailable, say), or that times out with a model call sent and nothing back, is recorded as not counted and left out of the table too. The batch carries on.
 - Each run works in a fresh directory under the system temp folder, outside this repository, so an agent exploring upwards does not find the verifier. A run whose agent reads the fixture's own files anyway is counted as unsolved.
 
 Then see where the tokens went:

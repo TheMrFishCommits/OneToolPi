@@ -85,7 +85,7 @@ function analyzeRun(result, eventsFile, bigThreshold) {
 		lane: result.lane,
 		model: result.model,
 		pass: result.pass,
-		provider_error: result.provider_error ?? null,
+		provider_error: result.provider_error ?? result.provider_failure ?? null,
 		total_tokens: total,
 		model_calls: calls.length,
 		first_context: calls[0]?.context ?? 0,

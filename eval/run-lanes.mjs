@@ -272,6 +272,34 @@ function providerError(eventsFile) {
 	return /\b(429|401|403)\b|limit|quota|rate|credit|unauthor/i.test(message) ? message : null;
 }
 
+/**
+ * How the provider let the run down without refusing it, else null: the model call that ended the
+ * run returned an error, or the run timed out while a model call had been sent and nothing had
+ * come back. Either way the run says nothing about the lane.
+ */
+function providerFailure(eventsFile, timedOut) {
+	let last = null;
+	let lastAssistant = null;
+	try {
+		for (const line of fs.readFileSync(eventsFile, "utf8").split("\n")) {
+			if (!line.trim()) continue;
+			let event;
+			try {
+				event = JSON.parse(line);
+			} catch {
+				continue;
+			}
+			last = event;
+			if (event.type === "message_end" && event.message?.role === "assistant") lastAssistant = event.message;
+		}
+	} catch {
+		return null;
+	}
+	if (lastAssistant?.stopReason === "error") return `model call failed: ${String(lastAssistant.errorMessage ?? "no message").slice(0, 300)}`;
+	if (timedOut && last?.type === "message_start" && last.message?.role === "assistant") return "model call got no response before the time limit";
+	return null;
+}
+
 /** True when the agent went looking at the fixture's own files (the verifier or the answers). */
 function peeked(eventsFile) {
 	try {
@@ -298,7 +326,7 @@ const show = (value, digits = 0) => (value == null ? "-" : value.toLocaleString(
 
 function summarize(results) {
 	const groups = new Map();
-	for (const result of results.filter((entry) => !entry.provider_error)) {
+	for (const result of results.filter((entry) => !entry.provider_error && !entry.provider_failure)) {
 		const key = `${result.lane}\u0000${result.model}`;
 		if (!groups.has(key)) groups.set(key, []);
 		groups.get(key).push(result);
@@ -416,7 +444,8 @@ async function main() {
 					const looked = peeked(eventsFile);
 					// A run the provider refused says nothing about the lane. Keep it out of the table.
 					const refused = verdict.pass === true ? null : providerError(eventsFile);
-					const result = { id, lane, model, repeat, pass: verdict.pass === true && !looked, reasons: [...(verdict.reasons ?? []), ...(looked ? ["the agent read the fixture's own files"] : [])], provider_error: refused, peeked: looked, exit_code: run.code, timed_out: run.timedOut, wall_s: Math.round(wall * 10) / 10, ...totals };
+					const failed = verdict.pass === true || refused ? null : providerFailure(eventsFile, run.timedOut);
+					const result = { id, lane, model, repeat, pass: verdict.pass === true && !looked, reasons: [...(verdict.reasons ?? []), ...(looked ? ["the agent read the fixture's own files"] : [])], provider_error: refused, provider_failure: failed, peeked: looked, exit_code: run.code, timed_out: run.timedOut, wall_s: Math.round(wall * 10) / 10, ...totals };
 					results.push(result);
 					fs.appendFileSync(resultsFile, `${JSON.stringify(result)}\n`);
 					if (refused) {
@@ -429,6 +458,11 @@ async function main() {
 						continue;
 					}
 					refusals = 0;
+					if (failed) {
+						console.log(`NOT COUNTED  ${failed.slice(0, 200)}`);
+						fs.rmSync(workdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+						continue;
+					}
 					console.log(`${result.pass ? "solved" : "FAILED"}  ${show(result.total_tokens)} tokens, ${result.model_calls} model calls, ${show(wall, 0)}s${result.pass ? "" : `  (${result.reasons.join("; ").slice(0, 160)})`}`);
 					if (sessionFiles(sessionDir).length === 0) console.log("  no session was recorded; see the .stderr.txt file for this run");
 					if (!options.keepWork && result.pass) {
@@ -453,12 +487,14 @@ async function main() {
 		// nothing to tidy
 	}
 	const discarded = results.filter((entry) => entry.provider_error).length;
+	const letDown = results.filter((entry) => entry.provider_failure).length;
 	const table = summarize(results);
 	const note = `Task: ${options.fixture}. Thinking: ${options.thinking}. Repeats: ${options.repeats}. Medians; "tokens/solved" is over solved runs only.`;
 	fs.writeFileSync(path.join(outDir, "summary.md"), `${table}\n\n${note}\n`);
 	console.log(`\n${table}\n\n${note}\nDetails: ${outDir}`);
 	if (kept.length) console.log(`Work directories of unsolved runs: ${workRoot}`);
 	if (discarded) console.log(`${discarded} run(s) were refused by the provider and are not in the table.`);
+	if (letDown) console.log(`${letDown} run(s) ended on a failed or unanswered model call and are not in the table.`);
 	if (stopped) console.log(stopped);
 }
 
