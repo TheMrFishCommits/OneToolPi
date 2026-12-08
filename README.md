@@ -164,3 +164,7 @@ pi --tools bash,codemode
 - [pi](https://pi.dev), the coding agent this configures
 
 This project is an independent implementation of ideas from those sources and is not affiliated with their authors.
+
+## License
+
+[MIT](LICENSE)
