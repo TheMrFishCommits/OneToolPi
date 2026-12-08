@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Used only on Windows under Git Bash, and only when `python3` does not work there
+# (it is often a Microsoft Store stub) while `python` does. Forwards to `python`.
+exec python "$@"
