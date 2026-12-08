@@ -150,7 +150,14 @@ node eval/run-lanes.mjs --model <provider/id> --repeats 3
 | `bash` | Stock pi with only its built-in `bash` |
 | `onetool` | OneToolPi |
 
-The task is a rename across a small Python service ([eval/fixtures/billing-rename](eval/fixtures/billing-rename)): change a parameter name, move its callers off deprecated aliases, and leave `ruff`, `pyright` and `pytest` passing. A verifier decides whether each run solved it. The output is one row per lane and model: runs solved, median tokens per solved run, model calls, shell commands per bash call, cache hit rate and wall time, with every session and event stream kept under `eval/runs/`.
+There are two tasks, chosen with `--fixture`:
+
+| Fixture | Task | What it stresses |
+|---|---|---|
+| `billing-rename` (default) | Rename a parameter across a small Python service, move its callers off deprecated aliases, and leave `ruff`, `pyright` and `pytest` passing | Multi-file edits and verification |
+| `ledger-sync` | Get a reconciliation job to pass. It needs a rates service that the agent must start and keep running, and it prints about 5,000 log lines with the telling warning on line 2 and the failure on the last line | A long-running process and large output |
+
+A verifier decides whether each run solved the task. The output is one row per lane and model: runs solved, median tokens per solved run, model calls, shell commands per bash call, cache hit rate and wall time, with every session and event stream kept under `eval/runs/`.
 
 Things to know:
 

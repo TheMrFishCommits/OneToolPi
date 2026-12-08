@@ -82,8 +82,10 @@ The talk's agent is described on its slides; this is where OneToolPi differs, an
 
 - Describing images to text-only models through a second, vision-capable model.
 - Media other than images.
-- More than one evaluation task. `eval/run-lanes.mjs` compares stock pi, stock bash-only and OneToolPi on a single rename task; the data-heavy tasks where the talk saw weaker models benefit are not included.
+- A broad evaluation suite. `eval/run-lanes.mjs` compares stock pi, stock bash-only and OneToolPi on two tasks (a multi-file rename, and a job that needs a running service and prints a large log). Nothing covers images, delegation to child agents, or bulk data work.
 
 ## 7. Evaluation runner
 
 `eval/run-lanes.mjs` changes nothing in your pi install. For each lane it builds a throwaway agent directory under `eval/runs/<time>/agent/<lane>/`, links or copies `auth.json`, `models.json` and `models-store.json` into it from your agent directory, and removes those three files when the run ends. The `bash` lane's directory gets a `settings.json` with `defaultTools: ["bash"]`; the `onetool` lane's gets `scripts/onetool.mjs apply`. Sessions are written under the run folder through `PI_CODING_AGENT_SESSION_DIR`. It also creates `eval/.venv` once.
+
+A fixture is a folder under `eval/fixtures/` holding `task.md` (the prompt), `repo/` (the starting project), `verify.py` (prints a JSON verdict), `reference_solution.py` (used by `--self-test`) and an optional `fixture.json`: `setup` names a script that generates input data into each fresh copy, `portEnv` names a variable that receives a free port for each run, and `seedChecks` lists commands that must pass on the untouched project. The `ledger-sync` service stops itself after five minutes, so a run that leaves it behind does not leak a process for long.

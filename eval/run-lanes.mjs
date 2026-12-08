@@ -2,9 +2,9 @@
 // Run one task through several pi configurations ("lanes") and compare the cost.
 //
 //   node eval/run-lanes.mjs --model <provider/id> [--model ...] [--lanes default,bash,onetool]
-//        [--repeats 3] [--thinking medium] [--fixture billing-rename] [--timeout 900]
+//        [--repeats 3] [--thinking medium] [--fixture billing-rename|ledger-sync] [--timeout 900]
 //        [--out <dir>] [--agent-dir <dir>] [--keep-work]
-//   node eval/run-lanes.mjs --self-test        # check the fixture and verifier, no model calls
+//   node eval/run-lanes.mjs --self-test        # check every fixture and verifier, no model calls
 //
 // Lanes:
 //   default  stock pi: read, bash, edit, write and pi's own system prompt
@@ -17,6 +17,7 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,7 +39,10 @@ function parseArgs(argv) {
 		else if (arg === "--lanes") options.lanes = next().split(",").map((lane) => lane.trim()).filter(Boolean);
 		else if (arg === "--repeats") options.repeats = Number.parseInt(next(), 10);
 		else if (arg === "--thinking") options.thinking = next();
-		else if (arg === "--fixture") options.fixture = next();
+		else if (arg === "--fixture") {
+			options.fixture = next();
+			options.fixtureGiven = true;
+		}
 		else if (arg === "--timeout") options.timeout = Number.parseInt(next(), 10);
 		else if (arg === "--out") options.out = next();
 		else if (arg === "--agent-dir") options.agentDir = next();
@@ -142,8 +146,48 @@ function prepareAgentDir(lane, dir, baseAgentDir) {
 	return placed;
 }
 
-function copyFixture(fixtureDir, workdir) {
+/** Optional per-fixture settings: a data-generating setup script, a port variable, seed checks. */
+function fixtureConfig(fixtureDir) {
+	const file = path.join(fixtureDir, "fixture.json");
+	return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+}
+
+function freePort() {
+	return new Promise((resolve, reject) => {
+		const probe = net.createServer();
+		probe.once("error", reject);
+		probe.listen(0, "127.0.0.1", () => {
+			const { port } = probe.address();
+			probe.close(() => resolve(port));
+		});
+	});
+}
+
+/**
+ * Stop whatever the agent left listening on the run's port, such as a server it started.
+ * On Windows a process that outlives pi cannot be reached through its parent, and it keeps
+ * the working directory locked. Elsewhere the run's process group is signalled when pi exits.
+ */
+async function stopListener(port) {
+	if (!IS_WINDOWS) return;
+	let output = "";
+	try {
+		output = execFileSync("netstat", ["-ano", "-p", "tcp"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+	} catch {
+		return;
+	}
+	const pids = new Set();
+	for (const line of output.split("\n")) {
+		const cells = line.trim().split(/\s+/);
+		if (cells.length >= 5 && cells[3] === "LISTENING" && cells[1].endsWith(`:${port}`)) pids.add(Number(cells[4]));
+	}
+	for (const pid of pids) await killTree(pid);
+}
+
+function copyFixture(fixtureDir, workdir, toolchain) {
 	fs.cpSync(path.join(fixtureDir, "repo"), workdir, { recursive: true });
+	const { setup } = fixtureConfig(fixtureDir);
+	if (setup) execFileSync(toolchain.python, [path.join(fixtureDir, setup), workdir], { stdio: "inherit" });
 	const git = (...args) => execFileSync("git", ["-c", "user.name=eval", "-c", "user.email=eval@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd: workdir, stdio: "ignore" });
 	git("init", "-q");
 	git("add", "-A");
@@ -168,6 +212,14 @@ function runProcess(command, args, { cwd, env, timeoutMs, stdoutFile, stderrFile
 		});
 		child.once("exit", (code) => {
 			clearTimeout(timer);
+			// Anything the agent left running (a server it started) goes with the run.
+			if (!IS_WINDOWS) {
+				try {
+					process.kill(-child.pid, "SIGTERM");
+				} catch {
+					// the group is already gone
+				}
+			}
 			resolve({ code, timedOut });
 		});
 	});
@@ -255,11 +307,12 @@ function summarize(results) {
 function selfTest(fixtureDir, toolchain) {
 	const base = fs.mkdtempSync(path.join(os.tmpdir(), "onetool-selftest-"));
 	const seed = path.join(base, "seed");
-	copyFixture(fixtureDir, seed);
-	for (const [tool, ...args] of [["ruff", "check"], ["pyright"], ["pytest", "-q"]]) {
+	copyFixture(fixtureDir, seed, toolchain);
+	const checks = fixtureConfig(fixtureDir).seedChecks ?? [];
+	for (const [tool, ...args] of checks) {
 		execFileSync(tool + (IS_WINDOWS ? ".exe" : ""), args, { cwd: seed, env: toolchain.env, stdio: "ignore" });
 	}
-	console.log("seed repository: ruff, pyright and pytest pass");
+	console.log(`${path.basename(fixtureDir)}: seed repository passes ${checks.map((check) => check[0]).join(", ") || "(no seed checks)"}`);
 	const before = verify(fixtureDir, seed, toolchain);
 	if (before.pass) throw new Error("verifier passed the unsolved seed");
 	console.log(`verifier rejects the unsolved seed (${before.reasons.length} reasons)`);
@@ -277,9 +330,11 @@ async function main() {
 	const toolchain = ensureToolchain();
 
 	if (options.selfTest) {
-		selfTest(fixtureDir, toolchain);
+		const all = fs.readdirSync(path.join(ROOT, "eval", "fixtures")).filter((name) => fs.existsSync(path.join(ROOT, "eval", "fixtures", name, "task.md")));
+		for (const name of options.fixtureGiven ? [options.fixture] : all) selfTest(path.join(ROOT, "eval", "fixtures", name), toolchain);
 		return;
 	}
+	const { portEnv } = fixtureConfig(fixtureDir);
 
 	const piScript = findPiScript();
 	const task = fs.readFileSync(path.join(fixtureDir, "task.md"), "utf8").trim();
@@ -310,9 +365,10 @@ async function main() {
 					const workdir = path.join(outDir, "work", id);
 					const sessionDir = path.join(outDir, "sessions", id);
 					fs.mkdirSync(sessionDir, { recursive: true });
-					copyFixture(fixtureDir, workdir);
+					copyFixture(fixtureDir, workdir, toolchain);
 
 					const env = { ...toolchain.env, PI_CODING_AGENT_DIR: agentDirs[lane], PI_CODING_AGENT_SESSION_DIR: sessionDir, PI_SKIP_VERSION_CHECK: "1" };
+					if (portEnv) env[portEnv] = String(await freePort()); // each run gets its own port
 					delete env.ONETOOL_DEPTH;
 					const args = [piScript, "-p", "--mode", "json", "--no-context-files", "--no-skills", "--no-prompt-templates", "--model", model, "--thinking", options.thinking, task];
 					process.stdout.write(`${id} ... `);
@@ -320,6 +376,7 @@ async function main() {
 					const run = await runProcess(process.execPath, args, { cwd: workdir, env, timeoutMs: options.timeout * 1000, stdoutFile: path.join(outDir, `${id}.events.jsonl`), stderrFile: path.join(outDir, `${id}.stderr.txt`) });
 					const wall = (Date.now() - started) / 1000;
 
+					if (portEnv) await stopListener(Number(env[portEnv]));
 					const verdict = verify(fixtureDir, workdir, toolchain);
 					const totals = measure(sessionDir, emptyLinks);
 					const result = { id, lane, model, repeat, pass: verdict.pass === true, reasons: verdict.reasons ?? [], exit_code: run.code, timed_out: run.timedOut, wall_s: Math.round(wall * 10) / 10, ...totals };
@@ -327,7 +384,13 @@ async function main() {
 					fs.appendFileSync(resultsFile, `${JSON.stringify(result)}\n`);
 					console.log(`${result.pass ? "solved" : "FAILED"}  ${show(result.total_tokens)} tokens, ${result.model_calls} model calls, ${show(wall, 0)}s${result.pass ? "" : `  (${result.reasons.join("; ").slice(0, 160)})`}`);
 					if (sessionFiles(sessionDir).length === 0) console.log("  no session was recorded; see the .stderr.txt file for this run");
-					if (!options.keepWork && result.pass) fs.rmSync(workdir, { recursive: true, force: true });
+					if (!options.keepWork && result.pass) {
+						try {
+							fs.rmSync(workdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+						} catch {
+							// something still holds the directory; leave it rather than stop the batch
+						}
+					}
 				}
 			}
 		}

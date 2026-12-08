@@ -1,0 +1,1 @@
+Run the ledger sync with `python sync.py`. It needs the rates service in `server.py` to be running. The sync currently ends with a reconciliation mismatch. Find the cause and fix it in the code, without editing `server.py` or anything under `data/`, so that `python sync.py` ends with `reconciliation: OK` and `pytest` still passes. Answer in one sentence that says what was wrong.

@@ -1,0 +1,5 @@
+{
+  "setup": "setup.py",
+  "portEnv": "LEDGER_PORT",
+  "seedChecks": [["pytest", "-q"]]
+}

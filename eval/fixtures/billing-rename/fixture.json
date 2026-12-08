@@ -1,0 +1,3 @@
+{
+  "seedChecks": [["ruff", "check"], ["pyright"], ["pytest", "-q"]]
+}
