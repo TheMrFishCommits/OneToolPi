@@ -205,6 +205,9 @@ export default function (pi: ExtensionAPI) {
 		label: "view_media",
 		description: MEDIA_DESCRIPTION,
 		promptSnippet: "Look at an image file",
+		// pi activates extension tools by default whatever `defaultTools` says. Registering this one
+		// inactive means it is declared only when named in `defaultTools` or `--tools`.
+		defaultActive: false,
 		parameters: Type.Object({ path: Type.String({ description: "Path to the image" }) }),
 
 		async execute(toolCallId: string, params: any, signal: AbortSignal | undefined, onUpdate: any, ctx: any) {
