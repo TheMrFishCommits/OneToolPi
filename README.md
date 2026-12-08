@@ -23,7 +23,7 @@ Plus:
 - **Subagents, plans and memory without tools**: the model runs `pi -p "<task>" > notes/<name>.md` to delegate and keeps plans as Markdown in `notes/`. A nesting limit stops runaway recursion, and child sessions are recorded so their tokens can be added to the parent's.
 - **A clean workspace**: harness state lives in `.onetool/`, which is added to `.git/info/exclude` so it never shows up in `git status`.
 - **A guard** that asks before (or, without a UI, blocks) a short list of commands that are destructive beyond the workspace.
-- **A measurement helper** for the size of the prompt the model reads before your first message.
+- **Measurement tools** for the size of the prompt and the cost of a session.
 
 Measured on pi 1.8.0, system prompt plus tool definitions before the first user message (o200k tokens):
 
@@ -119,7 +119,22 @@ PI_DUMP_FILE=turn0.json pi -p x --no-session -e tools/dump-turn0.ts < /dev/null
 python tools/count_tokens.py turn0.json   # needs: pip install tiktoken
 ```
 
-Each assistant message in a pi session file (`~/.pi/agent/sessions/<project>/<session>.jsonl`) carries its token usage, so the cost of a run is the sum over that file plus the child sessions listed in `.onetool/children.jsonl`.
+What a session cost: model calls, tool calls, how many shell commands the model chained into each bash call, tokens and cache hit rate. Child agents are added to the session that started them.
+
+```sh
+node tools/trace-summary.mjs ~/.pi/agent/sessions/<project>/                 # every session in a folder
+node tools/trace-summary.mjs <session.jsonl> --trajectory                    # plus one line per model call
+pi -p --mode json "<task>" < /dev/null | node tools/trace-summary.mjs -      # straight from a run
+```
+
+`--json` prints objects instead of a table, and `--price in,out,cacheRead,cacheWrite` (USD per million tokens) adds a comparable cost column for models that report none. The trajectory looks like this, with the number of chained commands in brackets:
+
+```text
+1 [2] rg "charge_customer" -n && find . -maxdepth 4 -not -path '*/.*'
+2 [5] python3 - <<'EOF'
+3 [1] git status --short
+4 answer
+```
 
 Compare against stock pi on the same task before trusting any of this for your model:
 

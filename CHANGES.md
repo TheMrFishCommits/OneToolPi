@@ -59,7 +59,7 @@ Logs of calls that finish without truncation are deleted straight away. Logs old
 | `view_media` tool | Returns an image file (PNG, JPEG, GIF, WebP) to the model through pi's own image loader. Removed from the declared tools while the active model has no image input, restored when it does |
 | Guard (`tool_call` hook) | Flags a short list of commands: recursive delete of `/`, the home directory or `..`; force push; disk formatting and raw device writes; shutdown; piping a download into a shell; registry deletes; a fork bomb. Interactive sessions ask; print mode blocks and tells the model why. `ONETOOL_GUARD=off` disables it |
 | Nesting limit | A session started more than `ONETOOL_MAX_DEPTH` (default 2) levels below another agent exits with status 3 before any model call |
-| Child session record | A session started from another agent's bash call appends `{parent, child}` to `<root state>/children.jsonl`, so a child's tokens can be added to its parent's |
+| Child session record | A session started from another agent's bash call appends `{parent, child}` to `<root state>/children.jsonl`, so `tools/trace-summary.mjs` can add a child's tokens to its parent's |
 | Git exclude | On the first bash call in a repository, `.onetool/` is added to `.git/info/exclude` (local to the clone, never committed). Skipped when `ONETOOL_STATE_DIR` points elsewhere |
 | `python3` shim | Windows only, and only when `python3` fails in Git Bash while `python` works: `shims/` is put first on `PATH` for the agent's commands |
 | `/bg` command | For the user, not the model: lists background commands; `/bg kill <id\|all>` stops them |
@@ -82,4 +82,4 @@ The talk's agent is described on its slides; this is where OneToolPi differs, an
 
 - Describing images to text-only models through a second, vision-capable model.
 - Media other than images.
-- An evaluation suite. Choosing tasks, running each configuration several times and summing the sessions' token usage is up to you.
+- An evaluation suite. `tools/trace-summary.mjs` measures sessions; choosing tasks and running each configuration several times is up to you.
