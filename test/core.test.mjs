@@ -1,4 +1,4 @@
-// Run with: node --test test/
+// Run with: node --test
 // Needs bash on the machine (Git Bash on Windows).
 
 import assert from "node:assert/strict";

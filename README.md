@@ -136,7 +136,7 @@ The talk's own numbers show the saving depends on the model: a strong model chai
 - **Linux and macOS**: each command runs in its own process group. The stop command is `kill -- -<pid>`.
 - **Windows**: commands run in Git Bash. The stop command is `taskkill //PID <pid> //T //F`. If `python3` is the Microsoft Store stub but `python` works, a forwarding shim is put on `PATH` for the agent's commands only.
 
-The test suite runs on Ubuntu and Windows in CI: `node --test test/`.
+The test suite runs on Ubuntu and Windows in CI: `node --test`.
 
 ## Safety
 
