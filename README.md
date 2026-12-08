@@ -136,13 +136,28 @@ pi -p --mode json "<task>" < /dev/null | node tools/trace-summary.mjs -      # s
 4 answer
 ```
 
-Compare against stock pi on the same task before trusting any of this for your model:
+## Compare it against stock pi
+
+Do this before trusting any of it for your model. The runner puts one task through three configurations and reports what each cost:
 
 ```sh
-pi -ne --no-context-files "<task>"                 # pi's default four tools
-pi -ne --no-context-files --tools bash "<task>"    # stock bash only
-pi --no-context-files "<task>"                     # OneToolPi, after apply
+node eval/run-lanes.mjs --model <provider/id> --repeats 3
 ```
+
+| Lane | What runs |
+|---|---|
+| `default` | Stock pi: `read`, `bash`, `edit`, `write` and pi's own prompt |
+| `bash` | Stock pi with only its built-in `bash` |
+| `onetool` | OneToolPi |
+
+The task is a rename across a small Python service ([eval/fixtures/billing-rename](eval/fixtures/billing-rename)): change a parameter name, move its callers off deprecated aliases, and leave `ruff`, `pyright` and `pytest` passing. A verifier decides whether each run solved it. The output is one row per lane and model: runs solved, median tokens per solved run, model calls, shell commands per bash call, cache hit rate and wall time, with every session and event stream kept under `eval/runs/`.
+
+Things to know:
+
+- Each lane runs in its own pi agent directory, so your normal pi configuration is neither used nor changed. Your credentials and model definitions are linked into it (copied where links are not allowed) and removed when the run ends.
+- The first run creates `eval/.venv` with pytest, ruff and pyright, and every lane gets the same toolchain. It needs Python 3 with venv support (on Debian or Ubuntu: `sudo apt install python3-venv`).
+- It makes real model calls. One run of this task is in the tens of thousands of tokens.
+- `--model` can be repeated, `--lanes` selects lanes, and `--self-test` checks the fixture and verifier without calling a model.
 
 The talk's own numbers show the saving depends on the model: a strong model chains several commands into each call and used 1.4 to 3 times fewer tokens with bash alone, while a weaker one worked file by file and saw little change on code edits. Run each lane several times; single runs are noisy.
 

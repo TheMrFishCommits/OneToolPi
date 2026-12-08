@@ -2,3 +2,5 @@
 node_modules/
 __pycache__/
 turn0.json
+eval/.venv/
+eval/runs/
