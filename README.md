@@ -153,6 +153,10 @@ The talk's own numbers show the saving depends on the model: a strong model chai
 
 The test suite runs on Ubuntu and Windows in CI: `node --test`.
 
+Checked end to end with real pi sessions (background a command, tail its log, stop it, start a child agent) on Windows 11 with Git Bash and on Ubuntu 26.04 under WSL2, pi 1.8.0. macOS is untested.
+
+On WSL, install Node and pi inside the distribution: the Windows `npm` is visible on `PATH` there and installs a pi that cannot run Linux commands.
+
 ## Safety
 
 pi has no sandbox: tools run with your permissions, and a shell is the widest tool there is. The guard is a seatbelt against a few obvious mistakes, not a security boundary, because shell text cannot be analysed reliably. Run the agent somewhere you can afford to lose: a container, a VM, or WSL.
