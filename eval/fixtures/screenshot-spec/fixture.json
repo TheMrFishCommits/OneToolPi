@@ -1,0 +1,5 @@
+{
+  "setup": "setup.py",
+  "seedChecks": [["pytest", "-q"]],
+  "lanes": ["default", "bash", "onetool", "onetool-nomedia"]
+}

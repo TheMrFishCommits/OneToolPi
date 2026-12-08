@@ -10,6 +10,7 @@
 //   default  stock pi: read, bash, edit, write and pi's own system prompt
 //   bash     stock pi with only its built-in bash tool
 //   onetool  OneToolPi: its bash, view_media and the short prompt
+//   onetool-nomedia  OneToolPi without view_media (not in the default set)
 //
 // Every lane runs in its own pi agent directory, so your normal pi configuration is neither
 // used nor changed. Credentials and model definitions are linked (or copied, then removed)
@@ -26,12 +27,13 @@ import { killTree } from "../extension/core.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const IS_WINDOWS = process.platform === "win32";
-const LANES = ["default", "bash", "onetool"];
+const LANES = ["default", "bash", "onetool", "onetool-nomedia"];
+const DEFAULT_LANES = ["default", "bash", "onetool"];
 const CREDENTIAL_FILES = ["auth.json", "models.json", "models-store.json"];
 const TOOLS = ["pytest", "ruff", "pyright"];
 
 function parseArgs(argv) {
-	const options = { models: [], lanes: LANES, repeats: 3, thinking: "medium", fixture: "billing-rename", timeout: 900, keepWork: false, selfTest: false };
+	const options = { models: [], lanes: undefined, repeats: 3, thinking: "medium", fixture: "billing-rename", timeout: 900, keepWork: false, selfTest: false };
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
 		const next = () => argv[++i] ?? fail(`${arg} needs a value`);
@@ -50,7 +52,7 @@ function parseArgs(argv) {
 		else if (arg === "--self-test") options.selfTest = true;
 		else fail(`Unknown option: ${arg}`);
 	}
-	for (const lane of options.lanes) if (!LANES.includes(lane)) fail(`Unknown lane "${lane}". Lanes: ${LANES.join(", ")}`);
+	for (const lane of options.lanes ?? []) if (!LANES.includes(lane)) fail(`Unknown lane "${lane}". Lanes: ${LANES.join(", ")}`);
 	if (!options.selfTest && options.models.length === 0) fail("Give at least one --model <provider/id> (see `pi --list-models`).");
 	if (!(options.repeats > 0)) fail("--repeats must be a positive number");
 	return options;
@@ -140,8 +142,9 @@ function prepareAgentDir(lane, dir, baseAgentDir) {
 	}
 	if (lane === "bash") {
 		fs.writeFileSync(path.join(dir, "settings.json"), `${JSON.stringify({ defaultTools: ["bash"] }, null, 2)}\n`);
-	} else if (lane === "onetool") {
-		execFileSync(process.execPath, [path.join(ROOT, "scripts", "onetool.mjs"), "apply", "--agent-dir", dir], { stdio: "ignore" });
+	} else if (lane === "onetool" || lane === "onetool-nomedia") {
+		const flags = lane === "onetool-nomedia" ? ["--no-media"] : [];
+		execFileSync(process.execPath, [path.join(ROOT, "scripts", "onetool.mjs"), "apply", "--agent-dir", dir, ...flags], { stdio: "ignore" });
 	}
 	return placed;
 }
@@ -255,6 +258,29 @@ function measure(sessionDir, emptyLinks) {
 	return total;
 }
 
+/** The provider's own words when it refused the run (rate or usage limit, bad credentials), else null. */
+function providerError(eventsFile) {
+	let text = "";
+	try {
+		text = fs.readFileSync(eventsFile, "utf8");
+	} catch {
+		return null;
+	}
+	const match = text.match(/"errorMessage":"((?:[^"\\]|\\.){0,400})/);
+	if (!match) return null;
+	const message = match[1].replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+	return /\b(429|401|403)\b|limit|quota|rate|credit|unauthor/i.test(message) ? message : null;
+}
+
+/** True when the agent went looking at the fixture's own files (the verifier or the answers). */
+function peeked(eventsFile) {
+	try {
+		return /eval[\\/]+fixtures|verify\.py|reference_solution/.test(fs.readFileSync(eventsFile, "utf8"));
+	} catch {
+		return false;
+	}
+}
+
 function sessionFiles(dir) {
 	if (!fs.existsSync(dir)) return [];
 	return fs.readdirSync(dir, { recursive: true }).map(String).filter((name) => name.endsWith(".jsonl"));
@@ -272,7 +298,7 @@ const show = (value, digits = 0) => (value == null ? "-" : value.toLocaleString(
 
 function summarize(results) {
 	const groups = new Map();
-	for (const result of results) {
+	for (const result of results.filter((entry) => !entry.provider_error)) {
 		const key = `${result.lane}\u0000${result.model}`;
 		if (!groups.has(key)) groups.set(key, []);
 		groups.get(key).push(result);
@@ -334,7 +360,9 @@ async function main() {
 		for (const name of options.fixtureGiven ? [options.fixture] : all) selfTest(path.join(ROOT, "eval", "fixtures", name), toolchain);
 		return;
 	}
-	const { portEnv } = fixtureConfig(fixtureDir);
+	const { portEnv, lanes: fixtureLanes } = fixtureConfig(fixtureDir);
+	options.lanes ??= fixtureLanes ?? DEFAULT_LANES;
+	for (const lane of options.lanes) if (!LANES.includes(lane)) fail(`Unknown lane "${lane}" in fixture.json. Lanes: ${LANES.join(", ")}`);
 
 	const piScript = findPiScript();
 	const task = fs.readFileSync(path.join(fixtureDir, "task.md"), "utf8").trim();
@@ -347,6 +375,11 @@ async function main() {
 	const resultsFile = path.join(outDir, "results.jsonl");
 	const placedCredentials = [];
 	const results = [];
+	// Work directories live outside this repository, so an agent exploring upwards from its
+	// working directory does not walk into the fixture's verifier.
+	const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), "onetool-eval-"));
+	let refusals = 0;
+	let stopped = "";
 
 	try {
 		const agentDirs = Object.fromEntries(
@@ -358,11 +391,11 @@ async function main() {
 		);
 
 		// Interleave lanes so a slow or flaky stretch of the provider hits them all alike.
-		for (let repeat = 1; repeat <= options.repeats; repeat++) {
+		batch: for (let repeat = 1; repeat <= options.repeats; repeat++) {
 			for (const model of options.models) {
 				for (const lane of options.lanes) {
 					const id = `${lane}_${model.replace(/[^A-Za-z0-9.-]+/g, "-")}_${repeat}`;
-					const workdir = path.join(outDir, "work", id);
+					const workdir = path.join(workRoot, id);
 					const sessionDir = path.join(outDir, "sessions", id);
 					fs.mkdirSync(sessionDir, { recursive: true });
 					copyFixture(fixtureDir, workdir, toolchain);
@@ -379,9 +412,23 @@ async function main() {
 					if (portEnv) await stopListener(Number(env[portEnv]));
 					const verdict = verify(fixtureDir, workdir, toolchain);
 					const totals = measure(sessionDir, emptyLinks);
-					const result = { id, lane, model, repeat, pass: verdict.pass === true, reasons: verdict.reasons ?? [], exit_code: run.code, timed_out: run.timedOut, wall_s: Math.round(wall * 10) / 10, ...totals };
+					const eventsFile = path.join(outDir, `${id}.events.jsonl`);
+					const looked = peeked(eventsFile);
+					// A run the provider refused says nothing about the lane. Keep it out of the table.
+					const refused = verdict.pass === true ? null : providerError(eventsFile);
+					const result = { id, lane, model, repeat, pass: verdict.pass === true && !looked, reasons: [...(verdict.reasons ?? []), ...(looked ? ["the agent read the fixture's own files"] : [])], provider_error: refused, peeked: looked, exit_code: run.code, timed_out: run.timedOut, wall_s: Math.round(wall * 10) / 10, ...totals };
 					results.push(result);
 					fs.appendFileSync(resultsFile, `${JSON.stringify(result)}\n`);
+					if (refused) {
+						console.log(`NOT RUN  the provider refused: ${refused.slice(0, 200)}`);
+						fs.rmSync(workdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+						if (++refusals >= 2) {
+							stopped = "Stopped early: the provider refused two runs in a row.";
+							break batch;
+						}
+						continue;
+					}
+					refusals = 0;
 					console.log(`${result.pass ? "solved" : "FAILED"}  ${show(result.total_tokens)} tokens, ${result.model_calls} model calls, ${show(wall, 0)}s${result.pass ? "" : `  (${result.reasons.join("; ").slice(0, 160)})`}`);
 					if (sessionFiles(sessionDir).length === 0) console.log("  no session was recorded; see the .stderr.txt file for this run");
 					if (!options.keepWork && result.pass) {
@@ -398,10 +445,21 @@ async function main() {
 		for (const file of placedCredentials) fs.rmSync(file, { force: true });
 	}
 
+	let kept = [];
+	try {
+		kept = fs.readdirSync(workRoot);
+		if (kept.length === 0) fs.rmdirSync(workRoot);
+	} catch {
+		// nothing to tidy
+	}
+	const discarded = results.filter((entry) => entry.provider_error).length;
 	const table = summarize(results);
 	const note = `Task: ${options.fixture}. Thinking: ${options.thinking}. Repeats: ${options.repeats}. Medians; "tokens/solved" is over solved runs only.`;
 	fs.writeFileSync(path.join(outDir, "summary.md"), `${table}\n\n${note}\n`);
 	console.log(`\n${table}\n\n${note}\nDetails: ${outDir}`);
+	if (kept.length) console.log(`Work directories of unsolved runs: ${workRoot}`);
+	if (discarded) console.log(`${discarded} run(s) were refused by the provider and are not in the table.`);
+	if (stopped) console.log(stopped);
 }
 
 main().catch((error) => {

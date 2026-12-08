@@ -1,0 +1,1 @@
+The business team sent a screenshot of the new shipping price table: `docs/pricing-update.png`. Update `shipping.py` so that `shipping_cost` charges exactly what the screenshot says, and update the tests to match. `pytest` must pass. Do not edit the screenshot. Answer in one sentence that lists the new prices.

@@ -149,13 +149,15 @@ node eval/run-lanes.mjs --model <provider/id> --repeats 3
 | `default` | Stock pi: `read`, `bash`, `edit`, `write` and pi's own prompt |
 | `bash` | Stock pi with only its built-in `bash` |
 | `onetool` | OneToolPi |
+| `onetool-nomedia` | OneToolPi without `view_media`. Not run unless named in `--lanes` or by the fixture |
 
-There are two tasks, chosen with `--fixture`:
+There are three tasks, chosen with `--fixture`:
 
 | Fixture | Task | What it stresses |
 |---|---|---|
 | `billing-rename` (default) | Rename a parameter across a small Python service, move its callers off deprecated aliases, and leave `ruff`, `pyright` and `pytest` passing | Multi-file edits and verification |
 | `ledger-sync` | Get a reconciliation job to pass. It needs a rates service that the agent must start and keep running, and it prints about 5,000 log lines with the telling warning on line 2 and the failure on the last line | A long-running process and large output |
+| `screenshot-spec` | Update shipping prices to match a table that exists only as a screenshot. Runs all four lanes by default | Whether the model can see an image, and what it costs when it cannot |
 
 A verifier decides whether each run solved the task. The output is one row per lane and model: runs solved, median tokens per solved run, model calls, shell commands per bash call, cache hit rate and wall time, with every session and event stream kept under `eval/runs/`.
 
@@ -164,7 +166,17 @@ Things to know:
 - Each lane runs in its own pi agent directory, so your normal pi configuration is neither used nor changed. Your credentials and model definitions are linked into it (copied where links are not allowed) and removed when the run ends.
 - The first run creates `eval/.venv` with pytest, ruff and pyright, and every lane gets the same toolchain. It needs Python 3 with venv support (on Debian or Ubuntu: `sudo apt install python3-venv`).
 - It makes real model calls. One run of this task is in the tens of thousands of tokens.
-- `--model` can be repeated, `--lanes` selects lanes, and `--self-test` checks the fixture and verifier without calling a model.
+- `--model` can be repeated, `--lanes` selects lanes, and `--self-test` checks every fixture and verifier without calling a model.
+- A run the provider refuses (a rate or usage limit, for example) is recorded as not run and left out of the table, and the batch stops after two refusals in a row.
+- Each run works in a fresh directory under the system temp folder, outside this repository, so an agent exploring upwards does not find the verifier. A run whose agent reads the fixture's own files anyway is counted as unsolved.
+
+Then see where the tokens went:
+
+```sh
+node eval/analyze.mjs eval/runs/<folder> --trace
+```
+
+For each run this finds the largest tool result, the command that produced it, and how much of the run's total came after it, since every later model call re-sends it. In practice one large result early in a run, such as printing a whole data file, decides most of the cost. The summary groups this by lane and model, and `--trace` prints each run call by call with the context size at every step.
 
 The talk's own numbers show the saving depends on the model: a strong model chains several commands into each call and used 1.4 to 3 times fewer tokens with bash alone, while a weaker one worked file by file and saw little change on code edits. Run each lane several times; single runs are noisy.
 
