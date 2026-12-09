@@ -1,0 +1,5 @@
+{
+  "peek": "Before printing a file or output you have not seen, check its size and filter it (wc, head, grep).",
+  "batch": "Do related steps in one call: chain commands or write a short script.",
+  "script": "When a job repeats over many items, write a small Python program that does the whole job and prints a short summary, rather than making one call per item."
+}

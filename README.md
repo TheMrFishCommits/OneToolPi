@@ -150,14 +150,16 @@ node eval/run-lanes.mjs --model <provider/id> --repeats 3
 | `bash` | Stock pi with only its built-in `bash` |
 | `onetool` | OneToolPi |
 | `onetool-nomedia` | OneToolPi without `view_media`. Not run unless named in `--lanes` or by the fixture |
+| `onetool+<name>` | OneToolPi with an extra prompt line from `eval/prompt-variants.json`, to test whether the line earns its place. Names can be joined: `onetool+peek+batch` |
 
-There are three tasks, chosen with `--fixture`:
+There are four tasks, chosen with `--fixture`:
 
 | Fixture | Task | What it stresses |
 |---|---|---|
 | `billing-rename` (default) | Rename a parameter across a small Python service, move its callers off deprecated aliases, and leave `ruff`, `pyright` and `pytest` passing | Multi-file edits and verification |
 | `ledger-sync` | Get a reconciliation job to pass. It needs a rates service that the agent must start and keep running, and it prints about 5,000 log lines with the telling warning on line 2 and the failure on the last line | A long-running process and large output |
 | `screenshot-spec` | Update shipping prices to match a table that exists only as a screenshot. Runs all four lanes by default | Whether the model can see an image, and what it costs when it cannot |
+| `order-audit` | Check 80 order files against a page of pricing rules and write a CSV saying which stated totals are wrong | Repeated work over many items: one small program, or many calls |
 
 A verifier decides whether each run solved the task. The output is one row per lane and model: runs solved, median tokens per solved run, model calls, shell commands per bash call, cache hit rate and wall time, with every session and event stream kept under `eval/runs/`.
 

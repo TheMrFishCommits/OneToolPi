@@ -2,7 +2,7 @@
 // Run one task through several pi configurations ("lanes") and compare the cost.
 //
 //   node eval/run-lanes.mjs --model <provider/id> [--model ...] [--lanes default,bash,onetool]
-//        [--repeats 3] [--thinking medium] [--fixture billing-rename|ledger-sync] [--timeout 900]
+//        [--repeats 3] [--thinking medium] [--fixture <name in eval/fixtures>] [--timeout 900]
 //        [--out <dir>] [--agent-dir <dir>] [--keep-work]
 //   node eval/run-lanes.mjs --self-test        # check every fixture and verifier, no model calls
 //
@@ -11,6 +11,8 @@
 //   bash     stock pi with only its built-in bash tool
 //   onetool  OneToolPi: its bash, view_media and the short prompt
 //   onetool-nomedia  OneToolPi without view_media (not in the default set)
+//   onetool+<name>[+<name>...]  OneToolPi with extra prompt lines from eval/prompt-variants.json,
+//                    to test whether a line earns its place (for example onetool+peek)
 //
 // Every lane runs in its own pi agent directory, so your normal pi configuration is neither
 // used nor changed. Credentials and model definitions are linked (or copied, then removed)
@@ -52,10 +54,30 @@ function parseArgs(argv) {
 		else if (arg === "--self-test") options.selfTest = true;
 		else fail(`Unknown option: ${arg}`);
 	}
-	for (const lane of options.lanes ?? []) if (!LANES.includes(lane)) fail(`Unknown lane "${lane}". Lanes: ${LANES.join(", ")}`);
+	for (const lane of options.lanes ?? []) checkLane(lane);
 	if (!options.selfTest && options.models.length === 0) fail("Give at least one --model <provider/id> (see `pi --list-models`).");
 	if (!(options.repeats > 0)) fail("--repeats must be a positive number");
 	return options;
+}
+
+/** Extra prompt lines to try out, by name. `onetool+peek` is the onetool lane with the "peek" line added. */
+function promptVariants() {
+	const file = path.join(ROOT, "eval", "prompt-variants.json");
+	return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+}
+
+function splitLane(lane) {
+	const [base, ...variants] = lane.split("+");
+	return { base, variants };
+}
+
+function checkLane(lane) {
+	const { base, variants } = splitLane(lane);
+	if (!LANES.includes(base)) fail(`Unknown lane "${lane}". Lanes: ${LANES.join(", ")}`);
+	if (variants.length === 0) return;
+	if (!base.startsWith("onetool")) fail(`Only the onetool lanes take prompt variants ("${lane}").`);
+	const known = promptVariants();
+	for (const variant of variants) if (!(variant in known)) fail(`Unknown prompt variant "${variant}" in "${lane}". Variants: ${Object.keys(known).join(", ") || "(none defined)"}`);
 }
 
 function fail(message) {
@@ -140,11 +162,20 @@ function prepareAgentDir(lane, dir, baseAgentDir) {
 		}
 		placed.push(target);
 	}
-	if (lane === "bash") {
+	const { base, variants } = splitLane(lane);
+	if (base === "bash") {
 		fs.writeFileSync(path.join(dir, "settings.json"), `${JSON.stringify({ defaultTools: ["bash"] }, null, 2)}\n`);
-	} else if (lane === "onetool" || lane === "onetool-nomedia") {
-		const flags = lane === "onetool-nomedia" ? ["--no-media"] : [];
+	} else if (base === "onetool" || base === "onetool-nomedia") {
+		const flags = base === "onetool-nomedia" ? ["--no-media"] : [];
 		execFileSync(process.execPath, [path.join(ROOT, "scripts", "onetool.mjs"), "apply", "--agent-dir", dir, ...flags], { stdio: "ignore" });
+		if (variants.length) {
+			// The extra lines go just above the prompt's last line, where a line added for good would go.
+			const promptFile = path.join(dir, "SYSTEM.md");
+			const lines = fs.readFileSync(promptFile, "utf8").trimEnd().split("\n");
+			const known = promptVariants();
+			lines.splice(-1, 0, ...variants.map((variant) => known[variant]));
+			fs.writeFileSync(promptFile, `${lines.join("\n")}\n`);
+		}
 	}
 	return placed;
 }
@@ -390,7 +421,7 @@ async function main() {
 	}
 	const { portEnv, lanes: fixtureLanes } = fixtureConfig(fixtureDir);
 	options.lanes ??= fixtureLanes ?? DEFAULT_LANES;
-	for (const lane of options.lanes) if (!LANES.includes(lane)) fail(`Unknown lane "${lane}" in fixture.json. Lanes: ${LANES.join(", ")}`);
+	for (const lane of options.lanes) checkLane(lane);
 
 	const piScript = findPiScript();
 	const task = fs.readFileSync(path.join(fixtureDir, "task.md"), "utf8").trim();
