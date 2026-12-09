@@ -259,18 +259,22 @@ function runProcess(command, args, { cwd, env, timeoutMs, stdoutFile, stderrFile
 	});
 }
 
+/** Run the fixture's verifier. One that dies without a verdict (killed from outside, say) is tried once more. */
 function verify(fixtureDir, workdir, toolchain) {
-	try {
-		const output = execFileSync(toolchain.python, [path.join(fixtureDir, "verify.py"), workdir], { env: toolchain.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-		return JSON.parse(output.trim().split("\n").pop());
-	} catch (error) {
-		const text = String(error.stdout ?? "").trim().split("\n").pop();
+	let crash = "";
+	for (let attempt = 0; attempt < 2; attempt++) {
 		try {
-			return JSON.parse(text);
-		} catch {
-			return { pass: false, checks: {}, reasons: [`verifier crashed: ${String(error.stderr ?? error.message).trim().split("\n").pop()}`] };
+			const output = execFileSync(toolchain.python, [path.join(fixtureDir, "verify.py"), workdir], { env: toolchain.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+			return JSON.parse(output.trim().split("\n").pop());
+		} catch (error) {
+			try {
+				return JSON.parse(String(error.stdout ?? "").trim().split("\n").pop());
+			} catch {
+				crash = String(error.stderr || error.message).trim().split("\n").pop();
+			}
 		}
 	}
+	return { pass: false, crashed: true, checks: {}, reasons: [`verifier crashed: ${crash}`] };
 }
 
 /** Sum the sessions of one run. Each session is counted once; children are separate files here. */
@@ -357,7 +361,7 @@ const show = (value, digits = 0) => (value == null ? "-" : value.toLocaleString(
 
 function summarize(results) {
 	const groups = new Map();
-	for (const result of results.filter((entry) => !entry.provider_error && !entry.provider_failure)) {
+	for (const result of results.filter((entry) => !entry.provider_error && !entry.provider_failure && !entry.verifier_error)) {
 		const key = `${result.lane}\u0000${result.model}`;
 		if (!groups.has(key)) groups.set(key, []);
 		groups.get(key).push(result);
@@ -462,6 +466,7 @@ async function main() {
 					const env = { ...toolchain.env, PI_CODING_AGENT_DIR: agentDirs[lane], PI_CODING_AGENT_SESSION_DIR: sessionDir, PI_SKIP_VERSION_CHECK: "1" };
 					if (portEnv) env[portEnv] = String(await freePort()); // each run gets its own port
 					delete env.ONETOOL_DEPTH;
+					delete env.OLDPWD; // or `cd -` takes the agent to wherever this runner was started
 					const args = [piScript, "-p", "--mode", "json", "--no-context-files", "--no-skills", "--no-prompt-templates", "--model", model, "--thinking", options.thinking, task];
 					process.stdout.write(`${id} ... `);
 					const started = Date.now();
@@ -476,7 +481,7 @@ async function main() {
 					// A run the provider refused says nothing about the lane. Keep it out of the table.
 					const refused = verdict.pass === true ? null : providerError(eventsFile);
 					const failed = verdict.pass === true || refused ? null : providerFailure(eventsFile, run.timedOut);
-					const result = { id, lane, model, repeat, pass: verdict.pass === true && !looked, reasons: [...(verdict.reasons ?? []), ...(looked ? ["the agent read the fixture's own files"] : [])], provider_error: refused, provider_failure: failed, peeked: looked, exit_code: run.code, timed_out: run.timedOut, wall_s: Math.round(wall * 10) / 10, ...totals };
+					const result = { id, lane, model, repeat, pass: verdict.pass === true && !looked, reasons: [...(verdict.reasons ?? []), ...(looked ? ["the agent read the fixture's own files"] : [])], provider_error: refused, provider_failure: failed, verifier_error: verdict.crashed ? verdict.reasons[0] : null, peeked: looked, exit_code: run.code, timed_out: run.timedOut, wall_s: Math.round(wall * 10) / 10, ...totals };
 					results.push(result);
 					fs.appendFileSync(resultsFile, `${JSON.stringify(result)}\n`);
 					if (refused) {
@@ -489,6 +494,10 @@ async function main() {
 						continue;
 					}
 					refusals = 0;
+					if (verdict.crashed) {
+						console.log(`NOT COUNTED  ${verdict.reasons[0].slice(0, 200)}. Work directory kept: ${workdir}`);
+						continue;
+					}
 					if (failed) {
 						console.log(`NOT COUNTED  ${failed.slice(0, 200)}`);
 						fs.rmSync(workdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
@@ -519,6 +528,7 @@ async function main() {
 	}
 	const discarded = results.filter((entry) => entry.provider_error).length;
 	const letDown = results.filter((entry) => entry.provider_failure).length;
+	const unchecked = results.filter((entry) => entry.verifier_error).length;
 	const table = summarize(results);
 	const note = `Task: ${options.fixture}. Thinking: ${options.thinking}. Repeats: ${options.repeats}. Medians; "tokens/solved" is over solved runs only.`;
 	fs.writeFileSync(path.join(outDir, "summary.md"), `${table}\n\n${note}\n`);
@@ -526,6 +536,7 @@ async function main() {
 	if (kept.length) console.log(`Work directories of unsolved runs: ${workRoot}`);
 	if (discarded) console.log(`${discarded} run(s) were refused by the provider and are not in the table.`);
 	if (letDown) console.log(`${letDown} run(s) ended on a failed or unanswered model call and are not in the table.`);
+	if (unchecked) console.log(`${unchecked} run(s) could not be checked (the verifier crashed twice) and are not in the table.`);
 	if (stopped) console.log(stopped);
 }
 
